@@ -1,0 +1,18 @@
+* Universal SPICE eksempel - BJT trin + subcircuit
+VCC VCC 0 DC 12
+VIN IN 0 AC 1
+C1 IN B 1u
+R1 VCC B 47k
+R2 B 0 10k
+R3 VCC C 4.7k
+R4 E 0 1k
+Q1 C B E 2N2222
+C2 C OUT 1u
+R5 OUT 0 100k
+
+.subckt BUF INP INN OUT VCC VEE
+RINT INP INN 1Meg
+.ends BUF
+
+XU1 OUT OUT OUT2 VCC 0 BUF
+.end

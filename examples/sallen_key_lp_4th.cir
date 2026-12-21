@@ -1,0 +1,13 @@
+* 4. ordens Sallen-Key Low-Pass Filter (eksempel)
+R1 IN N1 10k
+R2 N1 N2 10k
+C1 N1 OUT1 10n
+C2 N2 0 10n
+XU1 N2 OUT1 TL071
+
+R3 OUT1 N3 10k
+R4 N3 N4 10k
+C3 N3 OUT 22n
+C4 N4 0 4.7n
+XU2 N4 OUT TL071
+.end
