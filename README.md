@@ -31,7 +31,7 @@ Projektet er udviklet og vedligeholdt af **Jan Engelbrecht Pedersen** ([JEP-Elec
 
 ## Oversigt og funktioner
 
-At overføre et simuleret kredsløb fra SPICE til KiCad manuelt er tidskrævende og fejlbehæftet. **spice2kicad** løser opgaven ved at generere gyldige **KiCad 10 S-expression**-filer (`.kicad_sch`) med **indlejrede `lib_symbols`**, så de genererede diagrammer åbner direkte i KiCad 10 uden behov for eksterne symbolbiblioteker.
+At overføre et simuleret kredsløb fra SPICE til KiCad manuelt er tidskrævende og fejlbehæftet. **spice2kicad** løser opgaven ved at generere gyldige **KiCad 10 S-expression**-filer (`.kicad_sch`) med **indlejrede `lib_symbols`**, så de genererede diagrammer åbner direkte i KiCad 10 uden behov for eksterne symbolbiblioteker. Det vil selvklart altid være nødvendigt at tilrette i Kicad af æstetiske grunde.
 
 ### Centrale egenskaber
 
