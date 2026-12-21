@@ -1,0 +1,23 @@
+# Python cache & bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtuelle miljøer
+.venv/
+venv/
+env/
+
+# IDE & editor-filer
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS-filer
+.DS_Store
+Thumbs.db
+
+# Genererede KiCad backup-filer og lokale testfiler
+*.kicad_sch-bak
+*-backups/
