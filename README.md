@@ -43,6 +43,16 @@ At overføre et simuleret kredsløb fra SPICE til KiCad manuelt er tidskrævende
 
 ---
 
+## Begrænsninger, du skal kende
+
+* **LTspice .asc-filer kan ikke bruges direkte. Det er tegninger, ikke netlister. Eksportér først netlisten i LTspice med View → SPICE Netlist.
+* **Første linje læses altid som titel, ligesom i SPICE. Står der en komponent på første linje, bliver den sprunget over.
+* **Subcircuits, der hentes med .include eller .lib, indlæses ikke. De tegnes som en generisk boks med nummererede ben, men forbindelserne er korrekte.
+* **Subcircuits vises ikke som hierarkiske ark. Kun topniveauet tegnes. Indholdet af subcircuits står som tekst på arket.
+* **Store kredsløb: Jeg har testet op til 49 komponenter. Ved flere hundrede bliver routingen langsom, og alt havner på ét stort ark (op til A0), så det bliver svært at læse.
+* **HSPICE-linjefortsættelse med \ og formater som Spectre og Verilog-A understøttes ikke.
+* **Simulering inde i KiCad er ikke garanteret. Simuleringsfelterne udfyldes kun for DC-kilder og B/E/G-kilder. Diagrammet er korrekt som skematik og netliste, men ikke nødvendigvis klar til KiCads simulator.
+
 ## Værktøjerne i dette repository
 
 Repository'et indeholder to selvstændige Python-applikationer:
