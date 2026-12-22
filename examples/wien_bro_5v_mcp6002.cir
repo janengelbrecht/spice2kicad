@@ -1,0 +1,53 @@
+* Wien-bro Oscillator (1 kHz) - 5V Enkeltforsyning (V4 - Fuldt stabiliseret 0V sinus)
+* Gem som: wien_bro_5v_mcp6002_v4.cir
+
+* --- Forsyning (5V) ---
+V1 VCC 0 DC 5.0
+
+* --- Virtuel Stel (VGND = 2.5V) ---
+R1 VCC VREF 10k
+R2 VREF 0 10k
+C4 VREF 0 10u
+C3 VCC 0 100n
+XU1B VREF VGND VCC 0 VGND OPAMP_R2R
+
+* --- Positiv Feedback (Wien-bro 1 kHz) ---
+R3 OSC_OUT WIEN_MID 15k
+C1 WIEN_MID WIEN_POS 10n
+R4 WIEN_POS VGND 15k
+C2 WIEN_POS VGND 10n
+
+* --- Negativ Feedback (R5 + RV1 + Termisk Paeremodel) ---
+R5 OSC_OUT FB_MID 100
+* RV1 = 115 ohm (total Rf = 215 ohm -> pæren stabiliserer ved ~107.5 ohm og giver ~2.5 Vpp)
+RV1 FB_MID FB_NEG 115
+
+* Termisk glødepære-model (12V/20mA) med hurtig, kritisk dæmpet indsvingning:
+B_PWR 0 LAMP_TEMP I = pow(V(FB_NEG, VGND), 2)
+R_TH LAMP_TEMP 0 100
+C_TH LAMP_TEMP 0 25u
+B_LAMP FB_NEG VGND I = V(FB_NEG, VGND) / (60 + 90 * tanh(V(LAMP_TEMP) * 1.2))
+
+* --- Oscillator OpAmp (U1A) ---
+XU1A WIEN_POS FB_NEG VCC 0 OSC_OUT OPAMP_R2R
+
+* --- AC Udgangskobling ---
+C5 OSC_OUT OUT_AC 10u
+R6 OUT_AC 0 100k
+
+* --- Simpel Rail-to-Rail OpAmp Subcircuit (efterligner MCP6002) ---
+.subckt OPAMP_R2R INP INN VDD VSS OUT
+G1 0 N1 INP INN 1m
+R_OL N1 0 100k
+C_OL N1 0 159p
+E_OUT N2 0 VALUE = { limit(V(N1), V(VSS)+0.02, V(VDD)-0.02) }
+R_OUT N2 OUT 15
+.ends OPAMP_R2R
+
+* --- Simuleringsopsaetning (starter ved t=50ms efter opstartstransient er væk) ---
+.ic V(VREF)=2.5 V(VGND)=2.5 V(OSC_OUT)=2.5 V(OUT_AC)=0 V(WIEN_POS)=2.55 V(LAMP_TEMP)=0.28
+.tran 0 80m 50m 5u uic
+.backanno
+.end
+
+
