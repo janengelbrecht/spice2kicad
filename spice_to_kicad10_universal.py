@@ -83,6 +83,7 @@ C_STEP = 1.0      # ét gittertrin
 C_BEND = 3.0      # ét 90-graders knæk
 C_CROSS = 8.0     # krydsning af fremmed wire
 C_NEAR = 0.4      # trin lige op ad et symbol
+C_HUG = 2.0       # trin parallelt med en fremmed wire i 1,27 mm afstand (læsbarhed)
 ASTAR_MAX_EXPANSIONS = 400_000
 
 DIRS: List[Tuple[int, int]] = [(1, 0), (-1, 0), (0, 1), (0, -1)]
@@ -547,6 +548,13 @@ def parse_spice_text(raw_text: str, default_title: str = "SPICE-skematik") -> Pa
             canon.setdefault(key, n)
             fixed.append(canon[key])
         c.nodes = fixed
+
+    # Bennavne fra .subckt-definitionen (op-amp-klassifikation og navne på generiske symboler).
+    for c in components:
+        if c.comp_type == "X" and not c.pin_names:
+            sc = subckts.get(c.value.lower())
+            if sc and len(sc.pins) == len(c.nodes):
+                c.pin_names = list(sc.pins)
 
     # Dubletter af referencebetegnelser giver ERC-fejl i KiCad: omdøb deterministisk.
     seen: Dict[str, int] = {}
@@ -1392,12 +1400,14 @@ def astar_route(
     goals: Set[GridPt],
     bounds: Tuple[int, int, int, int],
     pin_out_dir: Dict[GridPt, GridPt],
+    escape_hard: Optional[Dict[GridPt, str]] = None,
 ) -> Optional[List[GridPt]]:
     """
     Ortogonal A* fra et ben til et eksisterende træ (goals) for samme net.
     Tilstanden er (celle, ankomstretning), så knæk kan straffes korrekt.
     Regler: ingen passage gennem spærrede celler eller fremmede ben; et ben
-    må kun nås fra dets udadgående retning; fremmede wires må kun krydses
+    må kun nås fra dets udadgående retning; et andet bens udgangscelle (cellen
+    lige ud for benet) må ikke bruges; fremmede wires må kun krydses
     vinkelret og aldrig i deres knudepunkter; ingen knæk på en krydsning.
     """
     if not goals:
@@ -1459,6 +1469,8 @@ def astar_route(
                     continue
             elif nxt in grid.blocked:
                 continue
+            if escape_hard and escape_hard.get(nxt, net) != net:
+                continue                                      # andet bens eneste udgang
             foreign = {k: v for k, v in grid.wires.get(nxt, {}).items() if k != net}
             if foreign:
                 if nxt in goals:
@@ -1472,6 +1484,13 @@ def astar_route(
                 step_cost += C_BEND
             if nxt in grid.near:
                 step_cost += C_NEAR
+            # Undgå at "kramme" en fremmed wire: parallelt forløb i nabocellen straffes.
+            ax = AXIS[d]
+            for pd in ((d[1], d[0]), (-d[1], -d[0])):
+                nb = grid.wires.get((nxt[0] + pd[0], nxt[1] + pd[1]))
+                if nb and any(k != net and ax in axes for k, axes in nb.items()):
+                    step_cost += C_HUG
+                    break
             ng = g_cost + step_cost
             nst = (nxt, d, None)
             if ng < best_g.get(nst, math.inf):
@@ -1521,9 +1540,13 @@ class UniversalProBuilder:
         self.blocks: List[List[PlacedComp]] = []
         self.block_cols: List[List[List[PlacedComp]]] = []
         self.block_frames: List[Tuple[float, float, float, float, str]] = []
+        self.force_power_label: Set[str] = set()                 # forsyningsnet der fik label-nødløsning
+        self.erc_report: Optional[Dict[str, object]] = None      # kicad-cli ERC (sættes af convert)
+        self.truth_report: Optional[Dict[str, object]] = None    # KiCad-netliste + label-revision
         self.grid = RoutingGrid()
         self.pin_out_dir: Dict[GridPt, GridPt] = {}
         self.escape_cells: Dict[GridPt, str] = {}
+        self.escape_hard: Dict[GridPt, str] = {}                 # første celle ud for hvert ben (hård spærring)
         self.net_kind: Dict[str, str] = {}
         self.net_pins: Dict[str, List[PlacedPin]] = {}
         self.paths_by_net: Dict[str, List[List[GridPt]]] = {}
@@ -1789,6 +1812,7 @@ class UniversalProBuilder:
     def _finalize_frames(self) -> None:
         """Beregner blokrammer ud fra de faktiske komponentudstrækninger."""
         self.block_frames = []
+        self.block_frame_of: Dict[int, Tuple[float, float, float, float]] = {}
         for bi, pcs in enumerate(self.blocks):
             if not pcs:
                 continue
@@ -1800,6 +1824,7 @@ class UniversalProBuilder:
             title = "Blok: Forsyning & referencer" if is_pwr else f"Blok {bi + 1}: Signalkredsløb ({len(pcs)} komp.)"
             x1 = max(x1, x0 + est_text_w(title, 1.8) + 5.08)     # rammen skal rumme titlen
             self.block_frames.append((snap(x0), snap(y0), snap(x1), snap(y1), title))
+            self.block_frame_of[bi] = (snap(x0), snap(y0), snap(x1), snap(y1))
 
     def _compute_texts(self) -> None:
         """
@@ -1867,7 +1892,15 @@ class UniversalProBuilder:
                 self.pin_out_dir[pin.abs_g] = pin.out_dir
                 esc_c = (pin.abs_g[0] + pin.out_dir[0], pin.abs_g[1] + pin.out_dir[1])
                 self.escape_cells[esc_c] = pin.node
+                self.escape_hard[esc_c] = pin.node
                 self.grid.blocked.discard(esc_c)
+        # Anden celle ud for hvert ben reserveres også (svagt: overskriver intet), så power-
+        # symboler og label-stubbe på nabobenene ikke spærrer benets eneste udgang.
+        for pc in self.placed:
+            for pin in pc.pins:
+                c2 = (pin.abs_g[0] + 2 * pin.out_dir[0], pin.abs_g[1] + 2 * pin.out_dir[1])
+                if c2 not in self.grid.pins:
+                    self.escape_cells.setdefault(c2, pin.node)
 
     def _cells_free(self, cells: Iterable[GridPt], net: str, allow_own_wire: bool = False) -> bool:
         """Sand hvis cellerne hverken er spærrede, ben, andres udgangsceller eller wires."""
@@ -1879,6 +1912,35 @@ class UniversalProBuilder:
             w = self.grid.wires.get(c)
             if w and (not allow_own_wire or any(k != net for k in w)):
                 return False
+        return True
+
+    def _stub_safe(self, cells: List[GridPt], net: str) -> bool:
+        """
+        Sand hvis en stub (cells[0] = benet) ikke kan skabe en kortslutning: ingen fremmede
+        ben eller udgangsceller, intet spærret område, og fremmede wires må kun krydses
+        vinkelret på et lige stykke af stubben – aldrig i stubbens ende/knæk eller i den
+        fremmede wires egne ender/knæk.
+        """
+        for i in range(1, len(cells)):
+            c = cells[i]
+            if c in self.grid.pins or c in self.grid.blocked:
+                return False
+            owner = self.escape_cells.get(c)
+            if owner is not None and owner != net and owner not in self.grid.wires.get(c, {}):
+                return False                                  # (endnu ubrugt) udgang for et andet ben
+            foreign = {k: v for k, v in self.grid.wires.get(c, {}).items() if k != net}
+            if not foreign:
+                continue
+            if i == len(cells) - 1:
+                return False                                  # stubbens ende (symbolanker) på fremmed wire
+            din = (c[0] - cells[i - 1][0], c[1] - cells[i - 1][1])
+            dout = (cells[i + 1][0] - c[0], cells[i + 1][1] - c[1])
+            if din != dout:
+                return False                                  # knæk på en krydsning
+            if any(k in self.grid.points.get(c, ()) for k in foreign):
+                return False                                  # fremmed ende/knæk
+            if any(AXIS[din] in axes for axes in foreign.values()):
+                return False                                  # parallelt overlap
         return True
 
     def _power_lib_id(self, kind: str) -> str:
@@ -1928,6 +1990,27 @@ class UniversalProBuilder:
                             e = (p[0] + d[0] * 2, p[1] + d[1] * 2)
                             f = (e[0] + side[0] * s, e[1] + side[1] * s)
                             cands.append([p, e, f, (f[0] + want[0] * 4, f[1] + want[1] * 4)])
+                # Udvidede kandidater (længere stub, sideforskydning) til trange steder;
+                # sorteres efter længde + knæk, så de korte foretrækkes.
+                perps = [(0, 1), (0, -1)] if d[1] == 0 else [(1, 0), (-1, 0)]
+                extra: List[List[GridPt]] = []
+                for k in (2, 3, 4, 5, 6, 8):
+                    e = (p[0] + d[0] * k, p[1] + d[1] * k)
+                    if d == want:
+                        extra.append([p, e])
+                    for side in perps:
+                        for sd in (2, 3, 4, 6, 8):
+                            f = (e[0] + side[0] * sd, e[1] + side[1] * sd)
+                            if side == want:
+                                extra.append([p, e, f])
+                            elif side[0] * want[0] + side[1] * want[1] == 0:
+                                for m in (2, 3, 4, 6):
+                                    extra.append([p, e, f, (f[0] + want[0] * m, f[1] + want[1] * m)])
+                    if d[0] * want[0] + d[1] * want[1] == 0:
+                        for m in (5, 6, 8):
+                            extra.append([p, e, (e[0] + want[0] * m, e[1] + want[1] * m)])
+                extra.sort(key=lambda poly: (len(expand_path(poly)) + 3 * (len(poly) - 2)))
+                cands += extra
                 chosen = None
                 for poly in cands:
                     cells = expand_path(poly)
@@ -1942,10 +2025,33 @@ class UniversalProBuilder:
                     chosen = (cells, occ, sym_angle)
                     break
                 if chosen is None:
-                    poly = cands[0]
-                    cells = expand_path(poly)
-                    chosen = (cells, [], 180 if lib_id == "power:VEE" else 0)
-                    self.fallback_notes.append(f"Power-symbol {value} ved {pc.comp.ref}.{pin.number} kunne ikke placeres kollisionsfrit.")
+                    # Nødløsning i to trin. Stubben må ALDRIG røre et fremmed ben eller ende/knække
+                    # på en fremmed wire (det ville give en kortslutning); en ren vinkelret krydsning
+                    # midt på en fremmed wire er elektrisk neutral i KiCad og tillades her.
+                    #   trin 1: symbolets grafik/tekst skal stadig være fri
+                    #   trin 2: grafik/tekst må overlappe (kun visuel kollision)
+                    sym_angle = 180 if lib_id == "power:VEE" else 0
+                    for need_free_occ in (True, False):
+                        for poly in cands:
+                            cells = expand_path(poly)
+                            if not self._stub_safe(cells, pin.node):
+                                continue
+                            occ = (self._power_symbol_cells(lib_id, cells[-1], value) if sym_angle == 0 else
+                                   [(cells[-1][0] + dx, cells[-1][1] + dy) for dx in (-1, 0, 1) for dy in (1, 2, 3)])
+                            if need_free_occ and not self._cells_free(occ, pin.node):
+                                continue
+                            chosen = (cells, occ if need_free_occ else [], sym_angle)
+                            break
+                        if chosen:
+                            break
+                    self.fallback_notes.append(f"Power-symbol {value} ved {pc.comp.ref}.{pin.number}: trang plads, "
+                                               f"stub {'krydser en anden wire' if chosen else 'ikke mulig'}.")
+                if chosen is None:
+                    # Sidste udvej: en label-stub (samme navn = samme net i KiCad) frem for en kortslutning.
+                    self.force_power_label.add(pin.node)
+                    if not self._place_stub_label(pin, note=f"Net '{value}' ved {pc.comp.ref}.{pin.number}: label i stedet for power-symbol."):
+                        self.fallback_notes.append(f"Net '{value}' ved {pc.comp.ref}.{pin.number} kunne ikke forbindes grafisk.")
+                    continue
                 cells, occ, sym_angle = chosen
                 self.grid.add_path(pin.node, cells)
                 self.paths_by_net.setdefault(pin.node, []).append(cells)
@@ -2033,6 +2139,34 @@ class UniversalProBuilder:
                 if note:
                     self.fallback_notes.append(note)
                 return True
+        # Nødløsning: længere stubbe, vinkelrette krydsninger midt på fremmede wires tilladt
+        # (elektrisk neutralt), først med fri label-tekst, derefter med tekstoverlap.
+        for k in (10, 12, 16):
+            cands.append([p, (p[0] + d[0] * k, p[1] + d[1] * k)])
+            e = (p[0] + d[0] * k, p[1] + d[1] * k)
+            for pd in perps:
+                for m in (2, 4, 6):
+                    cands.append([p, e, (e[0] + pd[0] * m, e[1] + pd[1] * m)])
+        for need_free_text in (True, False):
+            for poly in cands:
+                end = poly[-1]
+                last = (end[0] - poly[-2][0], end[1] - poly[-2][1])
+                ang = angle_of[((last[0] > 0) - (last[0] < 0), (last[1] > 0) - (last[1] < 0))]
+                cells = expand_path(poly)
+                if not self._stub_safe(cells, pin.node):
+                    continue
+                occ = self._label_cells(end, ang, pin.node)
+                if need_free_text and not self._cells_free(occ, pin.node):
+                    continue
+                self.grid.add_path(pin.node, cells)
+                self.paths_by_net.setdefault(pin.node, []).append(cells)
+                self.labels.append(NetLabel(pin.node, end, ang))
+                if need_free_text:
+                    for c in occ:
+                        self.grid.blocked.add(c)
+                self.fallback_notes.append(f"Label '{pin.node}' ved ben {pin.abs_g}: trang plads, nødplacering"
+                                           f"{'' if need_free_text else ' (tekst overlapper)'}.")
+                return True
         return False
 
     def _place_rail_labels(self) -> None:
@@ -2041,8 +2175,12 @@ class UniversalProBuilder:
         forbindes benene med ægte wires (korte stier), og hvert routet træ får
         én navne-label. Ben der ikke kan nås kort, får en stub med label.
         Labels bruges dermed kun mellem blokke – aldrig internt i en blok.
+
+        Routingen holdes inden for blokkens egen ramme (ingen wire krydser en
+        blokramme), og længdegrænsen skaleres med rammens størrelse, så nettet
+        bliver ét sammenhængende wire-træ med én label pr. blok. Kun ben der
+        ikke kan nås inden for rammen, får en stub-label (noteres i loggen).
         """
-        bounds = self._route_bounds()
         comp_of = {id(p): pc for pc in self.placed for p in pc.pins}
         for net, pins in sorted(self.net_pins.items()):
             if self.net_kind.get(net) != "lbl":
@@ -2050,12 +2188,15 @@ class UniversalProBuilder:
             by_block: Dict[int, List[PlacedPin]] = defaultdict(list)
             for p in pins:
                 by_block[comp_of[id(p)].block_id].append(p)
-            for _bid, grp in sorted(by_block.items()):
+            for bid, grp in sorted(by_block.items()):
                 grp.sort(key=lambda p: (p.abs_g[0], p.abs_g[1]))
                 lone = list(grp)
                 if len(grp) >= 2:
+                    fx0, fy0, fx1, fy1 = self.block_frame_of.get(bid, (0, 0, 0, 0))
+                    bounds = (to_g(fx0) + 1, to_g(fy0) + 1, to_g(fx1) - 1, to_g(fy1) - 1)
+                    max_len = (bounds[2] - bounds[0]) + (bounds[3] - bounds[1])
                     before = len(self.paths_by_net.get(net, []))
-                    failed = self._route_net(net, grp, bounds, max_len=45)
+                    failed = self._route_net(net, grp, bounds, max_len=max_len)
                     new_paths = self.paths_by_net.get(net, [])[before:]
                     if new_paths:
                         segs = [s for path in new_paths for s in path_to_segments(path)]
@@ -2063,6 +2204,9 @@ class UniversalProBuilder:
                         if not self._try_label_on_segments(net, segs):
                             self.fallback_notes.append(f"Net '{net}': intet frit sted til label på det routede træ.")
                 for pin in lone:
+                    if len(grp) >= 2:
+                        self.fallback_notes.append(f"Net '{net}': {comp_of[id(pin)].comp.ref}.{pin.number} kunne ikke "
+                                                   f"routes inden for blokken og får en stub-label.")
                     if not self._place_stub_label(pin):
                         self.fallback_notes.append(f"Label for '{net}' ved {comp_of[id(pin)].comp.ref}.{pin.number} kunne ikke placeres frit.")
 
@@ -2093,7 +2237,7 @@ class UniversalProBuilder:
             path = None
             for bnd in (local, bounds):
                 for sd in (p.out_dir, None):
-                    path = astar_route(self.grid, net, p.abs_g, sd, tree, bnd, self.pin_out_dir)
+                    path = astar_route(self.grid, net, p.abs_g, sd, tree, bnd, self.pin_out_dir, self.escape_hard)
                     if path:
                         break
                 if path:
@@ -2619,11 +2763,420 @@ def run_kicad_erc(sch_path: str) -> Optional[Dict[str, object]]:
 
 
 # ---------------------------------------------------------------------------
+# Endeligt sandhedsvidne: KiCads egen netliste + grafisk revision af labels
+# ---------------------------------------------------------------------------
+# verify_connectivity() genopbygger nettene ud fra byggerens egne data. Funktionerne
+# herunder er uafhængige af byggerens geometri: de læser den GEMTE .kicad_sch-fil
+# og lader kicad-cli selv udlede nettene ('sch export netlist'). Dermed er KiCad
+# den endelige dommer over, hvilke ben der faktisk hænger sammen.
+
+def _kicad_auto_name(name: str) -> bool:
+    """Sandt for KiCads autogenererede netnavne (net uden label/power-symbol)."""
+    return name.startswith(("Net-(", "unconnected-("))
+
+
+def kicad_netlist(sch_path: str) -> Optional[Dict[str, List[Tuple[str, str]]]]:
+    """Eksporterer KiCads netliste (kicadsexpr) og returnerer {netnavn: [(ref, ben), ...]}."""
+    cli = find_kicad_cli()
+    if not cli:
+        return None
+    with tempfile.TemporaryDirectory() as td:
+        out = os.path.join(td, "net.net")
+        subprocess.run([cli, "sch", "export", "netlist", "--format", "kicadsexpr", "-o", out, sch_path],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if not os.path.exists(out):
+            return None
+        with open(out, "r", encoding="utf-8") as f:
+            tree = sexpr_parse(f.read())
+    root = tree[0] if tree and isinstance(tree[0], list) else tree
+    nets_node = _child(root, "nets") or []
+    nets: Dict[str, List[Tuple[str, str]]] = {}
+    for net in _children(nets_node, "net"):
+        name = unq((_child(net, "name") or ["", ""])[1])
+        nodes = []
+        for nd in _children(net, "node"):
+            ref = unq((_child(nd, "ref") or ["", ""])[1])
+            pin = unq((_child(nd, "pin") or ["", ""])[1])
+            nodes.append((ref, pin))
+        nets[name] = nodes
+    return nets
+
+
+def compare_kicad_netlist(b: "UniversalProBuilder", nets: Dict[str, List[Tuple[str, str]]],
+                          focus: Sequence[str] = ()) -> Dict[str, List[str]]:
+    """
+    Sammenligner KiCads netliste med SPICE-netlisten (via byggerens ben->knude-tabel).
+    Kontrollerer: alle ben findes, hver SPICE-knude er præcis ét KiCad-net, intet
+    KiCad-net rummer to knuder (kortslutning), og navngivne net bærer SPICE-navnet.
+    'focus' er knude- eller komponentnavne, der skal have en detaljeret sporing.
+    """
+    errors: List[str] = []
+    warns: List[str] = []
+    trace: List[str] = []
+    expected: Dict[Tuple[str, str], str] = {}
+    for pc in b.placed:
+        for p in pc.pins:
+            expected[(pc.comp.ref, str(p.number))] = p.node
+    where: Dict[Tuple[str, str], str] = {}
+    for name, nodes in nets.items():
+        for rp in nodes:
+            if rp in where and where[rp] != name:
+                errors.append(f"Ben {rp[0]}.{rp[1]} optræder i to KiCad-net ({where[rp]} og {name}).")
+            where[rp] = name
+    for rp in sorted(expected):
+        if rp not in where:
+            errors.append(f"Ben {rp[0]}.{rp[1]} mangler i KiCads netliste.")
+    node_to_nets: Dict[str, Set[str]] = defaultdict(set)
+    net_to_nodes: Dict[str, Set[str]] = defaultdict(set)
+    for rp, node in expected.items():
+        if rp in where:
+            node_to_nets[node].add(where[rp])
+            net_to_nodes[where[rp]].add(node)
+    for node, kn in sorted(node_to_nets.items()):
+        if len(kn) > 1:
+            errors.append(f"SPICE-knude '{node}' er delt i {len(kn)} KiCad-net: {sorted(kn)}.")
+    for kn, nodes in sorted(net_to_nodes.items()):
+        if len(nodes) > 1:
+            errors.append(f"Kortslutning i KiCad-net '{kn}': rummer knuderne {sorted(nodes)}.")
+        short = kn.lstrip("/")
+        node = next(iter(nodes))
+        if len(nodes) == 1 and not _kicad_auto_name(kn) and short != node:
+            errors.append(f"KiCad navngiver nettet '{short}', men SPICE-knuden hedder '{node}'.")
+    refs_of_node: Dict[str, Set[str]] = defaultdict(set)
+    for (ref, _pin), node in expected.items():
+        refs_of_node[node].add(ref)
+    seen_nodes: Set[str] = set()
+    for f in focus:
+        nodes = {f} if f in node_to_nets else {n for (r, _p), n in expected.items() if r == f}
+        if not nodes:
+            trace.append(f"{f}: findes hverken som knude eller komponent.")
+            continue
+        for node in sorted(nodes - seen_nodes):
+            seen_nodes.add(node)
+            spice_pins = sorted(f"{r}.{p}" for (r, p), n in expected.items() if n == node)
+            for kn in sorted(node_to_nets.get(node, {"(intet net)"})):
+                kpins = sorted(f"{r}.{p}" for (r, p) in nets.get(kn, []))
+                ok = kpins == spice_pins
+                trace.append(f"{node}: SPICE {spice_pins}  ->  KiCad-net '{kn}' {kpins}  [{'OK' if ok else 'AFVIGER'}]")
+    return {"errors": errors, "warnings": warns, "trace": trace}
+
+
+def audit_labels(sch_path: str, lbl_nets: Iterable[str], known_nodes: Iterable[str]) -> Dict[str, List[str]]:
+    """
+    Grafisk revision af den gemte .kicad_sch (uafhængig af byggerens data).
+
+    Ledningsøer opbygges efter KiCads regler (wire-ender forbinder, en ende midt
+    på en anden wire forbinder, kryds midt-på-midt forbinder ikke). For hver ø
+    kontrolleres:
+      * navnekonflikt   – to forskellige label-navne på samme ø (FEJL)
+      * dublet          – samme label-navn to gange på samme ø (advarsel)
+      * blokramme       – en wire krydser en blokramme eller ligger uden for (FEJL)
+      * knæk            – smalle Z/U-spring (segment <= 2,54 mm mellem to knæk)
+    For lbl-net (forsyningsnet drevet af et udgangsben, f.eks. bufret VGND)
+    kontrolleres desuden, at der højst er ÉN label-ø pr. blok, dvs. at nettet er
+    trukket med ægte wires inden for blokken og kun bruger labels mellem blokke.
+    """
+    with open(sch_path, "r", encoding="utf-8") as f:
+        root = sexpr_parse(f.read())[0]
+    G = GRID_MM
+
+    def gpt(x, y) -> GridPt:
+        return (int(round(float(x) / G)), int(round(float(y) / G)))
+
+    segs: List[Tuple[GridPt, GridPt]] = []
+    for w in _children(root, "wire"):
+        xy = _children(_child(w, "pts"), "xy")
+        segs.append((gpt(xy[0][1], xy[0][2]), gpt(xy[1][1], xy[1][2])))
+    labels: List[Tuple[str, GridPt]] = []
+    for key in ("label", "global_label"):
+        for lb in _children(root, key):
+            at = _child(lb, "at")
+            labels.append((unq(lb[1]), gpt(at[1], at[2])))
+    frames: List[Tuple[int, int, int, int]] = []
+    for r in _children(root, "rectangle"):
+        s, e = _child(r, "start"), _child(r, "end")
+        x0, y0 = gpt(s[1], s[2])
+        x1, y1 = gpt(e[1], e[2])
+        frames.append((min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)))
+
+    parent: Dict[GridPt, GridPt] = {}
+
+    def find(a):
+        parent.setdefault(a, a)
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    def union(a, b2):
+        ra, rb = find(a), find(b2)
+        if ra != rb:
+            parent[ra] = rb
+
+    def cells(a, b2):
+        if a[1] == b2[1]:
+            return [(x, a[1]) for x in range(min(a[0], b2[0]), max(a[0], b2[0]) + 1)]
+        return [(a[0], y) for y in range(min(a[1], b2[1]), max(a[1], b2[1]) + 1)]
+
+    ends: Set[GridPt] = set()
+    for a, b2 in segs:
+        union(a, b2)
+        ends |= {a, b2}
+    on_wire: Dict[GridPt, int] = {}
+    for i, (a, b2) in enumerate(segs):
+        for c in cells(a, b2):
+            on_wire.setdefault(c, i)
+            if c in ends:
+                union(c, a)                     # wire-ende på en anden wire forbinder
+    errors: List[str] = []
+    warns: List[str] = []
+    info: List[str] = []
+
+    island_labels: Dict[GridPt, List[str]] = defaultdict(list)
+    label_island: List[Tuple[str, GridPt, Optional[GridPt]]] = []
+    for name, pt in labels:
+        if pt in on_wire:
+            isl = find(segs[on_wire[pt]][0])
+            island_labels[isl].append(name)
+            label_island.append((name, pt, isl))
+        else:
+            label_island.append((name, pt, None))
+            errors.append(f"Label '{name}' ved ({to_mm(pt[0])}, {to_mm(pt[1])}) mm sidder ikke på en wire.")
+
+    def frame_of(pt: GridPt) -> Optional[int]:
+        for i, (x0, y0, x1, y1) in enumerate(frames):
+            if x0 < pt[0] < x1 and y0 < pt[1] < y1:
+                return i
+        return None
+
+    island_segs: Dict[GridPt, List[Tuple[GridPt, GridPt]]] = defaultdict(list)
+    for a, b2 in segs:
+        island_segs[find(a)].append((a, b2))
+
+    def isl_name(isl: GridPt) -> str:
+        names = island_labels.get(isl)
+        return names[0] if names else f"(unavngivet ø ved {to_mm(isl[0])}, {to_mm(isl[1])} mm)"
+
+    known = set(known_nodes)
+    lower = defaultdict(set)
+    for n in known:
+        lower[n.lower()].add(n)
+    for name in sorted({n for n, _p in labels}):
+        if name not in known:
+            errors.append(f"Label '{name}' svarer ikke til nogen SPICE-knude.")
+        elif len(lower[name.lower()]) > 1:
+            errors.append(f"Label '{name}' kan forveksles: knuderne {sorted(lower[name.lower()])} adskiller sig kun i store/små bogstaver.")
+
+    for isl, names in island_labels.items():
+        if len(set(names)) > 1:
+            errors.append(f"Navnekonflikt: labels {sorted(set(names))} sidder på samme ledningsø.")
+        for n in set(names):
+            if names.count(n) > 1:
+                warns.append(f"Dublet: label '{n}' står {names.count(n)} gange på samme ledningsø.")
+
+    for isl, ss in island_segs.items():
+        fset = set()
+        for a, b2 in ss:
+            for c in cells(a, b2):
+                fset.add(frame_of(c))
+        if len(fset) > 1 or None in fset:
+            what = "krydser en blokramme" if len(fset - {None}) > 1 or (None in fset and len(fset) > 1) else "ligger uden for alle blokrammer"
+            errors.append(f"Ledningsø for '{isl_name(isl)}' {what}.")
+        # Knæk: hjørner = punkter hvor præcis én vandret og én lodret wire mødes (grad 2).
+        deg: Dict[GridPt, List[str]] = defaultdict(list)
+        for a, b2 in ss:
+            o = "h" if a[1] == b2[1] else "v"
+            deg[a].append(o)
+            deg[b2].append(o)
+        corners = {p for p, os_ in deg.items() if len(os_) == 2 and set(os_) == {"h", "v"}}
+        for a, b2 in ss:
+            ln = abs(a[0] - b2[0]) + abs(a[1] - b2[1])
+            if a in corners and b2 in corners and ln <= 2:
+                warns.append(f"Knæk: smalt spring ({ln * G:.2f} mm) i '{isl_name(isl)}' ved ({to_mm(a[0])}, {to_mm(a[1])}) mm.")
+        nm = island_labels.get(isl)
+        if nm and nm[0] in lbl_nets:
+            info.append(f"lbl-net '{nm[0]}': ø med {len(ss)} wire(s), {len(corners)} knæk, blok {sorted(f + 1 if f is not None else 0 for f in fset)}.")
+
+    # lbl-net: højst én label-ø pr. blok (ellers forbindes ben internt i blokken via navne).
+    per_block: Dict[Tuple[str, Optional[int]], Set[GridPt]] = defaultdict(set)
+    for name, pt, isl in label_island:
+        if name in lbl_nets and isl is not None:
+            per_block[(name, frame_of(pt))].add(isl)
+    for (name, fr), isls in sorted(per_block.items(), key=lambda kv: (kv[0][0], kv[0][1] or -1)):
+        if len(isls) > 1:
+            errors.append(f"Navne-dublet: lbl-net '{name}' har {len(isls)} adskilte label-øer i blok "
+                          f"{fr + 1 if fr is not None else '?'} (skal være ét wire-træ med én label).")
+    return {"errors": errors, "warnings": warns, "info": info}
+
+
+def audit_geometry(sch_path: str) -> Dict[str, List[str]]:
+    """
+    Geometri-revision af den gemte .kicad_sch, beregnet alene ud fra filens indhold
+    (indlejrede lib_symbols + symbolinstanser), uafhængigt af byggerens data:
+      * alle wire-punkter, junctions, labels, symbolankre og beregnede benpositioner
+        ligger på 1,27 mm-gitteret (tolerance 1e-3 mm)
+      * ingen uuid optræder to gange
+      * hver label og hvert power-symbol rører en wire eller et ben (intet svæver)
+      * hvert komponentben rører en wire, et power-symbol eller en label
+    """
+    with open(sch_path, "r", encoding="utf-8") as f:
+        text = f.read()
+    root = sexpr_parse(text)[0]
+    errors: List[str] = []
+    warns: List[str] = []
+    G, TOL = GRID_MM, 1e-3
+
+    def off_grid(v: float) -> bool:
+        return abs(v / G - round(v / G)) * G > TOL
+
+    def chk(x: float, y: float, what: str) -> None:
+        if off_grid(x) or off_grid(y):
+            errors.append(f"Uden for gitter: {what} ved ({x:.4f}, {y:.4f}) mm.")
+
+    def key(x: float, y: float) -> Tuple[int, int]:
+        return (int(round(x * 1000)), int(round(y * 1000)))      # µm-nøgle
+
+    # --- uuid-dubletter -------------------------------------------------------
+    uu = re.findall(r'\(uuid "([^"]+)"\)', text)
+    dup = {u for u in uu if uu.count(u) > 1}
+    for u in sorted(dup):
+        errors.append(f"uuid '{u}' optræder {uu.count(u)} gange.")
+
+    # --- wires og junctions ----------------------------------------------------
+    wires: List[Tuple[Tuple[float, float], Tuple[float, float]]] = []
+    for w in _children(root, "wire"):
+        xy = _children(_child(w, "pts"), "xy")
+        a = (float(xy[0][1]), float(xy[0][2]))
+        b2 = (float(xy[1][1]), float(xy[1][2]))
+        chk(*a, "wire-punkt")
+        chk(*b2, "wire-punkt")
+        if a[0] != b2[0] and a[1] != b2[1]:
+            errors.append(f"Skrå wire ({a} -> {b2}): ikke ortogonal.")
+        wires.append((a, b2))
+    for j in _children(root, "junction"):
+        at = _child(j, "at")
+        chk(float(at[1]), float(at[2]), "junction")
+
+    def touches_wire(p: Tuple[float, float]) -> bool:
+        for a, b2 in wires:
+            if abs(a[0] - b2[0]) < TOL and abs(p[0] - a[0]) < TOL and min(a[1], b2[1]) - TOL <= p[1] <= max(a[1], b2[1]) + TOL:
+                return True
+            if abs(a[1] - b2[1]) < TOL and abs(p[1] - a[1]) < TOL and min(a[0], b2[0]) - TOL <= p[0] <= max(a[0], b2[0]) + TOL:
+                return True
+        return False
+
+    # --- indlejrede biblioteksben ----------------------------------------------
+    lib_pins: Dict[str, List[Tuple[int, str, float, float]]] = {}
+    libs = _child(root, "lib_symbols") or []
+    for sym in _children(libs, "symbol"):
+        name = unq(sym[1])
+        pins: List[Tuple[int, str, float, float]] = []
+        for sub in [sym] + _children(sym, "symbol"):
+            unit = 0
+            if sub is not sym:
+                m = re.search(r"_(\d+)_(\d+)$", unq(sub[1]))
+                unit = int(m.group(1)) if m else 0
+                if m and int(m.group(2)) > 1:
+                    continue                                    # alternativ De Morgan-stil
+            for pn in _children(sub, "pin"):
+                at = _child(pn, "at")
+                num = unq((_child(pn, "number") or ["", "?"])[1])
+                pins.append((unit, num, float(at[1]), float(at[2])))
+        lib_pins[name] = pins
+
+    # --- symbolinstanser -> absolutte benpositioner ----------------------------
+    pin_pts: List[Tuple[str, str, Tuple[float, float]]] = []     # (ref, ben, pos) for komponenter
+    power_pts: List[Tuple[str, Tuple[float, float]]] = []
+    for s in _children(root, "symbol"):
+        lib_id = unq(_child(s, "lib_id")[1])
+        at = _child(s, "at")
+        ox, oy, ang = float(at[1]), float(at[2]), int(float(at[3])) if len(at) > 3 else 0
+        chk(ox, oy, f"symbolanker ({lib_id})")
+        mir = _child(s, "mirror")
+        mir = mir[1] if mir else ""
+        unit = int((_child(s, "unit") or ["", "1"])[1])
+        ref = "?"
+        for p in _children(s, "property"):
+            if unq(p[1]) == "Reference":
+                ref = unq(p[2])
+        is_power = lib_id.startswith("power:")
+        ca, sa = round(math.cos(math.radians(ang))), round(math.sin(math.radians(ang)))
+        for u, num, px, py in lib_pins.get(lib_id, []):
+            if u not in (0, unit):
+                continue
+            x, y = px, -py                                        # bibliotek: y op -> ark: y ned
+            x, y = x * ca + y * sa, -x * sa + y * ca              # rotation mod uret på skærmen
+            if mir == "x":
+                y = -y
+            elif mir == "y":
+                x = -x
+            pos = (ox + x, oy + y)
+            chk(*pos, f"ben {ref}.{num}")
+            if is_power:
+                power_pts.append((ref, pos))
+            else:
+                pin_pts.append((ref, num, pos))
+
+    # --- labels ----------------------------------------------------------------
+    label_pts: List[Tuple[str, Tuple[float, float]]] = []
+    for k in ("label", "global_label"):
+        for lb in _children(root, k):
+            at = _child(lb, "at")
+            p = (float(at[1]), float(at[2]))
+            chk(*p, f"label '{unq(lb[1])}'")
+            label_pts.append((unq(lb[1]), p))
+    nc_pts = {key(float(_child(n, "at")[1]), float(_child(n, "at")[2])) for n in _children(root, "no_connect")}
+
+    comp_keys = defaultdict(int)
+    for _r, _n, p in pin_pts:
+        comp_keys[key(*p)] += 1
+    power_keys = {key(*p) for _r, p in power_pts}
+    label_keys = {key(*p) for _n, p in label_pts}
+
+    for name, p in label_pts:
+        if not touches_wire(p) and key(*p) not in comp_keys:
+            errors.append(f"Svævende label '{name}' ved ({p[0]}, {p[1]}) mm.")
+    for ref, p in power_pts:
+        if not touches_wire(p) and key(*p) not in comp_keys:
+            errors.append(f"Svævende power-symbol {ref} ved ({p[0]}, {p[1]}) mm.")
+    for ref, num, p in pin_pts:
+        k = key(*p)
+        if not (touches_wire(p) or k in power_keys or k in label_keys or k in nc_pts or comp_keys[k] > 1):
+            errors.append(f"Uforbundet ben {ref}.{num} ved ({p[0]}, {p[1]}) mm.")
+    return {"errors": errors, "warnings": warns,
+            "stats": [f"{len(wires)} wires, {len(pin_pts)} komponentben, {len(power_pts)} power-ankre, "
+                      f"{len(label_pts)} labels, {len(uu)} uuid'er kontrolleret"]}
+
+
+def final_truth_check(b: "UniversalProBuilder", sch_path: str, focus: Sequence[str] = ()) -> Dict[str, object]:
+    """Samler KiCad-netlistesammenligning og label-revision i én rapport."""
+    rep: Dict[str, object] = {"errors": [], "warnings": [], "trace": [], "info": [], "netlist": False}
+    nets = kicad_netlist(sch_path)
+    if nets is not None:
+        rep["netlist"] = True
+        c = compare_kicad_netlist(b, nets, focus)
+        rep["errors"] += c["errors"]
+        rep["warnings"] += c["warnings"]
+        rep["trace"] = c["trace"]
+    lbl = {n for n, k in b.net_kind.items() if k == "lbl"}
+    a = audit_labels(sch_path, lbl, b.net_pins.keys())
+    rep["errors"] += a["errors"]
+    rep["warnings"] += a["warnings"]
+    rep["info"] = a["info"]
+    g = audit_geometry(sch_path)
+    rep["errors"] += g["errors"]
+    rep["warnings"] += g["warnings"]
+    rep["info"] += g["stats"]
+    return rep
+
+
+# ---------------------------------------------------------------------------
 # Samlet konvertering (bruges af både CLI og GUI)
 # ---------------------------------------------------------------------------
 
 def convert(result: ParseResult, out_path: str, max_per_col: int = 3, use_global_labels: bool = False,
-            symbol_dir: Optional[str] = None, erc: bool = False) -> Tuple[UniversalProBuilder, List[str]]:
+            symbol_dir: Optional[str] = None, erc: bool = False,
+            focus: Sequence[str] = ()) -> Tuple[UniversalProBuilder, List[str]]:
     """Bygger, validerer, gemmer og (valgfrit) ERC-kontrollerer et diagram. Returnerer (bygger, loglinjer)."""
     proj = os.path.splitext(os.path.basename(out_path))[0]
     b = UniversalProBuilder(proj, max_per_col=max_per_col, use_global_labels=use_global_labels, symbol_dir=symbol_dir)
@@ -2665,6 +3218,21 @@ def convert(result: ParseResult, out_path: str, max_per_col: int = 3, use_global
         else:
             log.append(f"  [ERC] kicad-cli: {rep['errors']} fejl, {rep['warnings']} advarsler")
             log += [f"        {d}" for d in rep["details"]]
+        b.erc_report = rep
+    # Endeligt sandhedsvidne: KiCads egen netliste og grafisk label-revision af den gemte fil.
+    if erc or focus:
+        tc = final_truth_check(b, out_path, focus)
+        b.truth_report = tc
+        if not tc["netlist"]:
+            log.append("  [i] kicad-cli ikke fundet – netliste-sammenligning sprunget over.")
+        elif not tc["errors"]:
+            log.append("  [OK] KiCad-netliste = SPICE-netliste; label- og geometri-revision uden fejl.")
+        if tc["errors"]:
+            log.append(f"  [FEJL] Sandhedsvidne (KiCad-netliste/labels): {len(tc['errors'])} fejl")
+            log += [f"         - {e}" for e in tc["errors"]]
+        log += [f"  [!] {w}" for w in tc["warnings"]]
+        log += [f"  [spor] {t}" for t in tc["trace"]]
+        log += [f"  [i] {t}" for t in tc["info"]]
     return b, log
 
 
@@ -2779,15 +3347,19 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--global-labels", action="store_true", help="Brug global_label i stedet for label")
     ap.add_argument("--symbol-dir", help="Sti til KiCads symbolmappe (ellers autodetektion)")
     ap.add_argument("--erc", action="store_true", help="Kør kicad-cli ERC på resultatet")
+    ap.add_argument("--fokus", default="", help="Kommasepareret liste af knuder/komponenter der spores i KiCads netliste (f.eks. RV1,FB_NEG,FB_MID)")
     args = ap.parse_args(argv)
     if not args.input:
         run_gui()
         return 0
     res = parse_spice_file(args.input)
     out = args.output or os.path.splitext(args.input)[0] + ".kicad_sch"
-    b, log = convert(res, out, args.max_per_col, args.global_labels, args.symbol_dir, args.erc)
+    focus = [f.strip() for f in args.fokus.split(",") if f.strip()]
+    b, log = convert(res, out, args.max_per_col, args.global_labels, args.symbol_dir, args.erc, focus)
     print("\n".join(log))
-    return 1 if b.verification_errors else 0
+    erc_bad = bool(b.erc_report and b.erc_report.get("errors"))
+    truth_bad = bool(b.truth_report and b.truth_report.get("errors"))
+    return 1 if (b.verification_errors or erc_bad or truth_bad) else 0
 
 
 if __name__ == "__main__":
