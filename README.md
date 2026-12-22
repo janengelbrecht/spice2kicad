@@ -31,7 +31,7 @@ Projektet er udviklet og vedligeholdt af **Jan Engelbrecht Pedersen** ([JEP-Elec
 
 ## Oversigt og funktioner
 
-At overføre et simuleret kredsløb fra SPICE til KiCad manuelt er tidskrævende og fejlbehæftet. **spice2kicad** løser opgaven ved at generere gyldige **KiCad 10 S-expression**-filer (`.kicad_sch`) med **indlejrede `lib_symbols`**, så de genererede diagrammer åbner direkte i KiCad 10 uden behov for eksterne symbolbiblioteker. Det vil selvklart altid være nødvendigt at tilrette i Kicad af æstetiske grunde.
+At overføre et simuleret kredsløb fra SPICE til KiCad manuelt er tidskrævende og fejlbehæftet. **spice2kicad** løser opgaven ved at generere gyldige **KiCad 10 S-expression**-filer (`.kicad_sch`) med **indlejrede `lib_symbols`**, så de genererede diagrammer åbner direkte i KiCad 10 uden behov for eksterne symbolbiblioteker.
 
 ### Centrale egenskaber
 
@@ -42,16 +42,6 @@ At overføre et simuleret kredsløb fra SPICE til KiCad manuelt er tidskrævende
 * **Automatisk selvtest:** Den universelle konverter validerer parentesbalance, UUID-unikhed og obligatoriske S-expression-blokke før filen skrives til disk.
 
 ---
-
-## Begrænsninger, du skal kende
-
-* LTspice .asc-filer kan ikke bruges direkte. Det er tegninger, ikke netlister. Eksportér først netlisten i LTspice med View → SPICE Netlist.
-* Første linje læses altid som titel, ligesom i SPICE. Står der en komponent på første linje, bliver den sprunget over.
-* Subcircuits, der hentes med .include eller .lib, indlæses ikke. De tegnes som en generisk boks med nummererede ben, men forbindelserne er korrekte.
-* Subcircuits vises ikke som hierarkiske ark. Kun topniveauet tegnes. Indholdet af subcircuits står som tekst på arket.
-* Store kredsløb: Jeg har testet op til 49 komponenter. Ved flere hundrede bliver routingen langsom, og alt havner på ét stort ark (op til A0), så det bliver svært at læse.
-* HSPICE-linjefortsættelse med \ og formater som Spectre og Verilog-A understøttes ikke.
-* Simulering inde i KiCad er ikke garanteret. Simuleringsfelterne udfyldes kun for DC-kilder og B/E/G-kilder. Diagrammet er korrekt som skematik og netliste, men ikke nødvendigvis klar til KiCads simulator.
 
 ## Værktøjerne i dette repository
 
@@ -257,3 +247,22 @@ Bidrag er meget velkomne! Læs [CONTRIBUTING.md](CONTRIBUTING.md) for retningsli
 ## Licens
 
 Dette projekt er udgivet under **MIT-licensen**. Se [LICENSE](LICENSE) for den fulde licenstekst.
+
+## Ekstra eksempel filer
+
+orstaerker_50W_klasseAB.cir | Diskret 50 W klasse AB, ±35 V, 8 Ω, Darlington-udgang | 50,5 W, THD 0,13 %, hvilestrøm 121 mA |
+| 02_forforstaerker_40dB.cir | Op-amp forforstærker, AC-koblet | 40,0 dB, THD 0,003 % |
+| 03_praecisionsensretter.cir | Præcisions-dobbeltensretter (absolutværdi) | middelværdi 0,636 V (teori 0,637) |
+| 04_wienbro_oscillator_diode_AGC.cir | Wien-bro oscillator med diode-AGC | 990 Hz, 6,4 Vpp |
+| 05_faseskift_oscillator.cir | RC-faseskiftoscillator | ca. 990 Hz |
+| 06_colpitts_oscillator_1MHz.cir | Colpitts-oscillator, 2N3904 | 1,02 MHz |
+| 07_astabil_multivibrator.cir | Astabil multivibrator, 2 transistorer | 1,46 kHz |
+| 08_funktionsgenerator_trekant_firkant.cir | Integrator + Schmitt-trigger | 492 Hz, trekant ±5,5 V |
+| 09_PID_regulator.cir | Analog PID styrer 2. ordens proces | 0,9997 V ved setpunkt 1 V, intet oversving |
+| 10_instrumenteringsforstaerker.cir | 3-op-amp INA, G = 101 | G = 100,4, CM-afvisning OK |
+| 11_sallen_key_lavpas_1kHz.cir | Sallen-Key Butterworth 1 kHz | −39,6 dB ved 10 kHz |
+| 12_spaendingsregulator_5V.cir | Lineær 5 V regulator m. strømbegrænsning | 5,003 V, 7,9 mVpp brum (1 Vpp ind) |
+
+
+Bemærk: op-amp-kredsløbene bruger en generisk makromodel (`OPAMP_GEN`: 100 dB, 1 MHz GBW, 1 V/µs).
+Transistormodellerne er generiske/typiske og ikke producentmodeller.
