@@ -1,0 +1,42 @@
+* Lavstoejs forforstaerker 40 dB (ikke-inverterende op-amp, +/-15 V)
+* AC-koblet indgang, DC-forstaerkning 1 (Cg), HF-begraensning ca. 34 kHz (Cf).
+Vpos VCC 0 15
+Vneg VEE 0 -15
+Vsig sig 0 SIN(0 10m 1k)
+Cin sig inp 1u
+Rin inp 0 47k
+XU1 inp fb VCC VEE out OPAMP_GEN
+Rf out fb 100k
+Cf out fb 47p
+Rg fb g1 1k
+Cg g1 0 47u
+RL out 0 10k
+* LTspice: ingen tabsgivende bolgeformkomprimering (praecis .four/.meas)
+.options plotwinsize=0
+.tran 1u 20m 0 2u
+.meas tran vin_pp PP V(sig) from=15m to=20m
+.meas tran vout_pp PP V(out) from=15m to=20m
+.four 1k V(out)
+*
+* ------------------------------------------------------------------
+* Generisk op-amp-makromodel (portabel: LTspice, QSPICE, ngspice)
+*   A0 = 100 dB, GBW ca. 1 MHz, slew rate ca. 1 V/us,
+*   udgangssving til ca. 0,9 V fra skinnerne, Rout = 50 ohm.
+*   Ben: inp inn vcc vee out
+* ------------------------------------------------------------------
+.subckt OPAMP_GEN inp inn vcc vee out
+Rin inp inn 10Meg
+B1 0 n1 I=160u*tanh(6.25*V(inp,inn))
+R1 n1 0 100Meg
+C1 n1 0 159p
+Ep pcx 0 vcc 0 1
+Vp pcx pc 1.5
+Dp n1 pc DCL
+En ncx 0 vee 0 1
+Vn nc ncx 1.5
+Dn nc n1 DCL
+E1 n2 0 n1 0 1
+Ro n2 out 50
+.model DCL D(IS=1e-14)
+.ends OPAMP_GEN
+.end

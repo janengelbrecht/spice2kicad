@@ -1,0 +1,47 @@
+* Wien-bro oscillator 1 kHz med diode-amplitudestabilisering (+/-12 V)
+* Smaasignal: A = 1 + 25k/10k = 3,5 (starter). Stort signal: A -> 2,5 (begraenser).
+Vpos VCC 0 12
+Vneg VEE 0 -12
+Rs out ns 10k
+Cs ns pos 15.9n
+Rp pos 0 10k
+Cp pos 0 15.9n
+XU1 pos neg VCC VEE out OPAMP_GEN
+Rg neg 0 10k
+Rf1 out fx 15k
+Rf2 fx neg 10k
+D1 fx neg D1N4148
+D2 neg fx D1N4148
+* Kort startimpuls (erstatter termisk stoej i den virkelige verden)
+Ikick 0 pos PULSE(0 10u 0 1u 1u 10u)
+.model D1N4148 D(IS=2.52n RS=0.568 N=1.752 CJO=4p M=0.4 TT=20n BV=100 IBV=100u)
+* LTspice: ingen tabsgivende bolgeformkomprimering (praecis .four/.meas)
+.options plotwinsize=0
+.tran 1u 60m 0 5u
+.meas tran t1 WHEN V(out)=0 RISE=30
+.meas tran t2 WHEN V(out)=0 RISE=50
+.meas tran vout_pp PP V(out) from=50m to=60m
+.four 1k V(out)
+*
+* ------------------------------------------------------------------
+* Generisk op-amp-makromodel (portabel: LTspice, QSPICE, ngspice)
+*   A0 = 100 dB, GBW ca. 1 MHz, slew rate ca. 1 V/us,
+*   udgangssving til ca. 0,9 V fra skinnerne, Rout = 50 ohm.
+*   Ben: inp inn vcc vee out
+* ------------------------------------------------------------------
+.subckt OPAMP_GEN inp inn vcc vee out
+Rin inp inn 10Meg
+B1 0 n1 I=160u*tanh(6.25*V(inp,inn))
+R1 n1 0 100Meg
+C1 n1 0 159p
+Ep pcx 0 vcc 0 1
+Vp pcx pc 1.5
+Dp n1 pc DCL
+En ncx 0 vee 0 1
+Vn nc ncx 1.5
+Dn nc n1 DCL
+E1 n2 0 n1 0 1
+Ro n2 out 50
+.model DCL D(IS=1e-14)
+.ends OPAMP_GEN
+.end

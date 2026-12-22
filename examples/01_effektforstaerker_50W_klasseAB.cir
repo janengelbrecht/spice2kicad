@@ -1,0 +1,70 @@
+* 50 W klasse AB effektforstaerker (diskret, Lin-topologi, +/-35 V, 8 ohm)
+* Diff.-indgang Q1/Q2, VAS Q4 med Miller-kompensation, Vbe-multiplikator Q5,
+* komplementaer Darlington-udgang (drivere Q7/Q8, effekt Q9/Q10), Zobel-led.
+* Spaendingsforstaerkning = 1 + Rf/Rg = 23 (27,2 dB).
+*
+* --- Forsyning ---
+Vpos VCC 0 35
+Vneg VEE 0 -35
+* --- Indgang (signal starter ved 4 ms, saa hvilestroem kan maales) ---
+Vsig sig 0 SIN(0 1.3 1k 4m)
+Rs sig si 1k
+Cin si inp 4.7u
+Rin inp 0 22k
+* --- Differentielt indgangstrin ---
+Q1 c1 inp e1 Q2N5551
+Q2 VCC fb e2 Q2N5551
+Re1 e1 tail 100
+Re2 e2 tail 100
+Rtail tail VEE 15k
+Rc1 VCC c1 1k
+* --- Tilbagekobling ---
+Rf out fb 22k
+Rg fb g1 1k
+Cg g1 0 100u
+* --- Spaendingsforstaerker (VAS) ---
+Q4 vbt c1 e4 Q2N5401
+Re4 VCC e4 82
+Cdom vbt c1 150p
+* --- Vbe-multiplikator (hvilestroemsindstilling) ---
+Q5 vbt b5 vbb Q2N5551
+Rb1 vbt b5 2.4k
+Rb2 b5 vbb 1k
+Cb vbt vbb 10u
+* --- Konstantstroemsgenerator for VAS ---
+Q6 vbb b6 e6 Q2N5551
+Re6 e6 VEE 100
+Rbias 0 b6 10k
+D1 b6 d1 D1N4148
+D2 d1 VEE D1N4148
+* --- Driver- og effekttrin ---
+Q7 VCC vbt dn QDRVN
+Q8 VEE vbb dp QDRVP
+Rdrv dn dp 220
+Q9 VCC dn e9 QPWRN
+Q10 VEE dp e10 QPWRP
+Re9 e9 out 0.22
+Re10 e10 out 0.22
+* --- Zobel og belastning ---
+Rz out z1 10
+Cz z1 0 100n
+RL out 0 8
+*
+.model Q2N5551 NPN(IS=2.511f BF=242.6 NE=1.249 ISE=2.511f IKF=0.3458 BR=3.197 NC=2 VAF=100 RB=10 RC=1 CJC=4.883p MJC=0.3047 VJC=0.75 CJE=18.79p MJE=0.3416 VJE=0.75 TR=1.202n TF=560p ITF=50m VTF=5 XTF=8)
+.model Q2N5401 PNP(IS=21.48f BF=132.1 NE=1.375 ISE=21.48f IKF=0.1848 BR=3.661 NC=2 VAF=100 RB=10 RC=1.6 CJC=17.63p MJC=0.5312 VJC=0.75 CJE=73.39p MJE=0.3777 VJE=0.75 TR=1.27n TF=603.7p ITF=0.65 VTF=5 XTF=1.7)
+.model QDRVN NPN(IS=1e-13 BF=120 VAF=150 IKF=0.5 RB=5 RC=0.5 CJE=60p CJC=15p TF=2n)
+.model QDRVP PNP(IS=1e-13 BF=120 VAF=150 IKF=0.5 RB=5 RC=0.5 CJE=60p CJC=20p TF=2n)
+.model QPWRN NPN(IS=5e-12 BF=80 VAF=200 IKF=8 RB=1 RE=0.01 RC=0.03 CJE=2n CJC=500p TF=6n)
+.model QPWRP PNP(IS=5e-12 BF=80 VAF=200 IKF=8 RB=1 RE=0.01 RC=0.03 CJE=2n CJC=600p TF=6n)
+.model D1N4148 D(IS=2.52n RS=0.568 N=1.752 CJO=4p M=0.4 TT=20n BV=100 IBV=100u)
+*
+* LTspice: ingen tabsgivende bolgeformkomprimering (praecis .four/.meas)
+.options plotwinsize=0
+.tran 1u 10m 0 0.5u
+.meas tran ve9q AVG V(e9) from=2m to=4m
+.meas tran voutq AVG V(out) from=2m to=4m
+.meas tran vq_pp PP V(out) from=2m to=4m
+.meas tran vout_pp PP V(out) from=8m to=10m
+.meas tran vout_rms RMS V(out) from=8m to=10m
+.four 1k V(out)
+.end

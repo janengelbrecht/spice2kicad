@@ -1,0 +1,22 @@
+* Colpitts-oscillator ca. 1 MHz (faelles emitter, 2N3904, 12 V)
+* f = 1/(2*pi*sqrt(L*C1*C2/(C1+C2))) = 1,04 MHz med L=10u, C1=C2=4,7n.
+* Forsyningen rampes op paa 1 us (giver den naturlige startimpuls).
+Vcc VCC 0 PWL(0 0 1u 12)
+R1 VCC b 47k
+R2 b 0 10k
+Re e 0 1k
+Ce e 0 100n
+Q1 c b e Q2N3904
+Lrfc VCC c 1m
+C1 c 0 4.7n
+C2 t 0 4.7n
+L1 c t 10u
+Cc t b 100n
+.model Q2N3904 NPN(IS=6.734f XTI=3 EG=1.11 VAF=74.03 BF=416.4 NE=1.259 ISE=6.734f IKF=66.78m XTB=1.5 BR=0.7371 NC=2 ISC=0 IKR=0 RC=1 CJC=3.638p MJC=0.3085 VJC=0.75 FC=0.5 CJE=4.493p MJE=0.2593 VJE=0.75 TR=239.5n TF=301.2p ITF=0.4 VTF=4 XTF=2 RB=10)
+* LTspice: ingen tabsgivende bolgeformkomprimering (praecis .four/.meas)
+.options plotwinsize=0
+.tran 2n 300u 0 5n
+.meas tran t1 WHEN V(t)=12 RISE=100
+.meas tran t2 WHEN V(t)=12 RISE=200
+.meas tran vt_pp PP V(t) from=250u to=300u
+.end

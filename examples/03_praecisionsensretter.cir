@@ -1,0 +1,46 @@
+* Praecisions-dobbeltensretter (absolutvaerdikreds) med to op-amps, +/-15 V
+* Trin 1: inverterende halvbolge-ensretter. Trin 2: summerende inverter.
+* Vout = |Vin|, ogsaa for signaler langt under en diodes taerskelspaending.
+Vpos VCC 0 15
+Vneg VEE 0 -15
+Vsig vin 0 SIN(0 1 1k)
+R1 vin n1 10k
+XU1 0 n1 VCC VEE o1 OPAMP_GEN
+D1 hw o1 D1N4148
+D2 o1 n1 D1N4148
+R2 hw n1 10k
+R3 vin n2 20k
+R4 hw n2 10k
+XU2 0 n2 VCC VEE out OPAMP_GEN
+R5 out n2 20k
+RL out 0 10k
+.model D1N4148 D(IS=2.52n RS=0.568 N=1.752 CJO=4p M=0.4 TT=20n BV=100 IBV=100u)
+* LTspice: ingen tabsgivende bolgeformkomprimering (praecis .four/.meas)
+.options plotwinsize=0
+.tran 1u 10m 0 1u
+.meas tran vout_avg AVG V(out) from=2m to=10m
+.meas tran vout_min MIN V(out) from=2m to=10m
+.meas tran vout_max MAX V(out) from=2m to=10m
+*
+* ------------------------------------------------------------------
+* Generisk op-amp-makromodel (portabel: LTspice, QSPICE, ngspice)
+*   A0 = 100 dB, GBW ca. 1 MHz, slew rate ca. 1 V/us,
+*   udgangssving til ca. 0,9 V fra skinnerne, Rout = 50 ohm.
+*   Ben: inp inn vcc vee out
+* ------------------------------------------------------------------
+.subckt OPAMP_GEN inp inn vcc vee out
+Rin inp inn 10Meg
+B1 0 n1 I=160u*tanh(6.25*V(inp,inn))
+R1 n1 0 100Meg
+C1 n1 0 159p
+Ep pcx 0 vcc 0 1
+Vp pcx pc 1.5
+Dp n1 pc DCL
+En ncx 0 vee 0 1
+Vn nc ncx 1.5
+Dn nc n1 DCL
+E1 n2 0 n1 0 1
+Ro n2 out 50
+.model DCL D(IS=1e-14)
+.ends OPAMP_GEN
+.end

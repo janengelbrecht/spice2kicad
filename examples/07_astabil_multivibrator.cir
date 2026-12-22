@@ -1,0 +1,19 @@
+* Astabil multivibrator med to transistorer (9 V), f = 1/(1,386*R*C) ca. 1,5 kHz
+Vcc VCC 0 PWL(0 0 10u 9)
+Rc1 VCC c1 1k
+Rc2 VCC c2 1k
+Rb1 VCC b1 47k
+Rb2 VCC b2 47k
+C1 c1 b2 10n
+C2 c2 b1 10.5n
+Q1 c1 b1 0 Q2N3904
+Q2 c2 b2 0 Q2N3904
+.model Q2N3904 NPN(IS=6.734f XTI=3 EG=1.11 VAF=74.03 BF=416.4 NE=1.259 ISE=6.734f IKF=66.78m XTB=1.5 BR=0.7371 NC=2 ISC=0 IKR=0 RC=1 CJC=3.638p MJC=0.3085 VJC=0.75 FC=0.5 CJE=4.493p MJE=0.2593 VJE=0.75 TR=239.5n TF=301.2p ITF=0.4 VTF=4 XTF=2 RB=10)
+* LTspice: ingen tabsgivende bolgeformkomprimering (praecis .four/.meas)
+.options plotwinsize=0
+.tran 1u 20m 0 1u
+.meas tran t1 WHEN V(c2)=4.5 RISE=10
+.meas tran t2 WHEN V(c2)=4.5 RISE=25
+.meas tran vc2_min MIN V(c2) from=10m to=20m
+.meas tran vc2_max MAX V(c2) from=10m to=20m
+.end

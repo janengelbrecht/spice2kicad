@@ -1,0 +1,49 @@
+* Lineaer 5 V spaendingsregulator: zenerreference, op-amp fejlforstaerker,
+* NPN-serietransistor og stroembegraensning (ca. 0,65 A). Belastning 10 ohm.
+* Indgang: 12 V DC med 1 Vpp 100 Hz brum.
+Vraw vraw 0 SIN(12 0.5 100)
+Rz vraw ref 2.2k
+DZ1 0 ref DZ3V3
+XU1 ref fb vraw 0 drv OPAMP_GEN
+Rb drv base 470
+Q1 vraw base e1 QPASS
+Rsense e1 out 1
+Qlim base e1 out Q2N3904
+Rt out fb 5.1k
+Rbot fb 0 10k
+* Udgangskondensator med ESR samt kompensation af fejlforstaerkeren (stabil sloejfe)
+Cout out cx 47u
+Resr cx 0 0.3
+Cc drv fb 2.2n
+RL out 0 10
+.model DZ3V3 D(IS=1e-14 BV=3.3 IBV=5m RS=5)
+.model QPASS NPN(IS=1e-12 BF=100 VAF=100 IKF=3 RB=2 RC=0.1 CJE=500p CJC=150p TF=10n)
+.model Q2N3904 NPN(IS=6.734f XTI=3 EG=1.11 VAF=74.03 BF=416.4 NE=1.259 ISE=6.734f IKF=66.78m XTB=1.5 BR=0.7371 NC=2 ISC=0 IKR=0 RC=1 CJC=3.638p MJC=0.3085 VJC=0.75 FC=0.5 CJE=4.493p MJE=0.2593 VJE=0.75 TR=239.5n TF=301.2p ITF=0.4 VTF=4 XTF=2 RB=10)
+* LTspice: ingen tabsgivende bolgeformkomprimering (praecis .four/.meas)
+.options plotwinsize=0
+.tran 10u 60m 0 10u
+.meas tran vout_avg AVG V(out) from=40m to=60m
+.meas tran vout_pp PP V(out) from=40m to=60m
+*
+* ------------------------------------------------------------------
+* Generisk op-amp-makromodel (portabel: LTspice, QSPICE, ngspice)
+*   A0 = 100 dB, GBW ca. 1 MHz, slew rate ca. 1 V/us,
+*   udgangssving til ca. 0,9 V fra skinnerne, Rout = 50 ohm.
+*   Ben: inp inn vcc vee out
+* ------------------------------------------------------------------
+.subckt OPAMP_GEN inp inn vcc vee out
+Rin inp inn 10Meg
+B1 0 n1 I=160u*tanh(6.25*V(inp,inn))
+R1 n1 0 100Meg
+C1 n1 0 159p
+Ep pcx 0 vcc 0 1
+Vp pcx pc 1.5
+Dp n1 pc DCL
+En ncx 0 vee 0 1
+Vn nc ncx 1.5
+Dn nc n1 DCL
+E1 n2 0 n1 0 1
+Ro n2 out 50
+.model DCL D(IS=1e-14)
+.ends OPAMP_GEN
+.end

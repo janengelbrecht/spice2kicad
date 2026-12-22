@@ -1,0 +1,69 @@
+* Analog PID-regulator med op-amps, der styrer en 2. ordens proces (+/-12 V)
+* e = SP - PV;  u = Kp*e + Ki*int(e) + Kd*de/dt  (Kp=2, Ki=100/s, Kd=1 ms)
+* Proces: to RC-led i kaskade (tau1 = 10 ms, tau2 = 2,2 ms) med buffere.
+Vpos VCC 0 12
+Vneg VEE 0 -12
+Vsp sp 0 PULSE(0 1 5m 10u 10u 1 2)
+* Fejlforstaerker e = SP - PV
+Ra1 pvb ea 10k
+Ra2 err ea 10k
+Ra3 sp eb 10k
+Ra4 eb 0 10k
+XU1 eb ea VCC VEE err OPAMP_GEN
+* P-led: -Kp*e
+Rp1 err pn 10k
+Rp2 pout pn 20k
+XU2 0 pn VCC VEE pout OPAMP_GEN
+* I-led: -Ki*int(e)
+Ri err in1 10k
+Ci iout in1 1u
+Rleak iout in1 100Meg
+XU3 0 in1 VCC VEE iout OPAMP_GEN
+* D-led: -Kd*de/dt (med HF-begraensning)
+Rd0 err dx 1k
+Cd dx dn 100n
+Rd dout dn 10k
+Cdf dout dn 1n
+XU4 0 dn VCC VEE dout OPAMP_GEN
+* Summation og fortegnsvending: u = -(pout + iout + dout)
+Rs1 pout sn 10k
+Rs2 iout sn 10k
+Rs3 dout sn 10k
+Rs4 u sn 10k
+XU5 0 sn VCC VEE u OPAMP_GEN
+* Proces (plant)
+Rpl1 u x1 10k
+Cpl1 x1 0 1u
+XU6 x1 x1b VCC VEE x1b OPAMP_GEN
+Rpl2 x1b pv 10k
+Cpl2 pv 0 220n
+XU7 pv pvb VCC VEE pvb OPAMP_GEN
+* LTspice: ingen tabsgivende bolgeformkomprimering (praecis .four/.meas)
+.options plotwinsize=0
+.tran 10u 200m 0 20u
+.meas tran pv_final AVG V(pvb) from=180m to=200m
+.meas tran pv_max MAX V(pvb) from=5m to=200m
+.meas tran t_rise WHEN V(pvb)=0.9 RISE=1
+*
+* ------------------------------------------------------------------
+* Generisk op-amp-makromodel (portabel: LTspice, QSPICE, ngspice)
+*   A0 = 100 dB, GBW ca. 1 MHz, slew rate ca. 1 V/us,
+*   udgangssving til ca. 0,9 V fra skinnerne, Rout = 50 ohm.
+*   Ben: inp inn vcc vee out
+* ------------------------------------------------------------------
+.subckt OPAMP_GEN inp inn vcc vee out
+Rin inp inn 10Meg
+B1 0 n1 I=160u*tanh(6.25*V(inp,inn))
+R1 n1 0 100Meg
+C1 n1 0 159p
+Ep pcx 0 vcc 0 1
+Vp pcx pc 1.5
+Dp n1 pc DCL
+En ncx 0 vee 0 1
+Vn nc ncx 1.5
+Dn nc n1 DCL
+E1 n2 0 n1 0 1
+Ro n2 out 50
+.model DCL D(IS=1e-14)
+.ends OPAMP_GEN
+.end

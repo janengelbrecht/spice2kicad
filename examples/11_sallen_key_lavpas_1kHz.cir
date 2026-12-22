@@ -1,0 +1,41 @@
+* Sallen-Key 2. ordens Butterworth-lavpasfilter, fc ca. 1 kHz, enhedsforstaerkning
+* Indgang: 0,5 V DC (pasbaand, forstaerkning 1) + 1 Vpk 10 kHz (daempes ca. 40 dB).
+Vpos VCC 0 15
+Vneg VEE 0 -15
+Vdc a 0 0.5
+Vhi vin a SIN(0 1 10k)
+R1 vin n1 10k
+R2 n1 n2 10k
+C1 n1 out 22n
+C2 n2 0 11n
+XU1 n2 out VCC VEE out OPAMP_GEN
+RL out 0 10k
+* LTspice: ingen tabsgivende bolgeformkomprimering (praecis .four/.meas)
+.options plotwinsize=0
+.tran 1u 40m 0 1u
+.meas tran vout_avg AVG V(out) from=20m to=40m
+.meas tran vout_pp PP V(out) from=20m to=40m
+.meas tran vin_pp PP V(vin) from=20m to=40m
+*
+* ------------------------------------------------------------------
+* Generisk op-amp-makromodel (portabel: LTspice, QSPICE, ngspice)
+*   A0 = 100 dB, GBW ca. 1 MHz, slew rate ca. 1 V/us,
+*   udgangssving til ca. 0,9 V fra skinnerne, Rout = 50 ohm.
+*   Ben: inp inn vcc vee out
+* ------------------------------------------------------------------
+.subckt OPAMP_GEN inp inn vcc vee out
+Rin inp inn 10Meg
+B1 0 n1 I=160u*tanh(6.25*V(inp,inn))
+R1 n1 0 100Meg
+C1 n1 0 159p
+Ep pcx 0 vcc 0 1
+Vp pcx pc 1.5
+Dp n1 pc DCL
+En ncx 0 vee 0 1
+Vn nc ncx 1.5
+Dn nc n1 DCL
+E1 n2 0 n1 0 1
+Ro n2 out 50
+.model DCL D(IS=1e-14)
+.ends OPAMP_GEN
+.end
